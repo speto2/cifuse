@@ -1,12 +1,12 @@
 const annotation = /^##\[error\]\s*/;
-const packageHeader = /^# \[?([\w./~-]+)\]?(?: \[[^\]]+\])?$/;
+const packageHeader = /^# \[?([\w./~-]+)\]?(?: \[([^\]]+)\])?$/;
 const compilerError = /^(?:vet: )?((?:[A-Za-z]:)?[^\s:]+\.go):(\d+)(?::(\d+))?: (.+)$/;
 const buildFailed = /^FAIL\s+(\S+)\s+\[(?:build|setup) failed\]$/;
 const packageResult = /^(?:FAIL|ok)\s+(\S+)\s+(?:\d+\.\d+s|\(cached\)|\[)/;
 const testFailed = /^--- FAIL: (\S+) \(\d+\.\d+s\)$/;
 const testStarted = /^=== (?:RUN|CONT|NAME)\s+(\S+)/;
 const testEnded = /^--- (PASS|SKIP|FAIL): (\S+)/;
-const testMessage = /^([^\s:]+\.go):(\d+): ?(.*)$/;
+const testMessage = /^((?:[A-Za-z]:[\\/])?[^\s:]+\.go):(\d+): ?(.*)$/;
 const crash = /^(?:panic|fatal error): (.+)$/;
 const goroutine = /^goroutine \d+ .*\[[^\]]+\]:$/;
 const frameFile = /^((?:[A-Za-z]:)?[^:]+\.go):(\d+)(?: \+0x[\da-f]+)?$/;
@@ -43,17 +43,20 @@ function crashFrame(all, start, clean) {
     const file = frameFile.exec(clean(all[i + 1]));
     if (!call || !file) return;
     const path = file[1].replaceAll('\\', '/');
-    root ??= /^(.*\/)?(?:runtime|testing)\//.exec(path)?.[1];
-    if (runtimeFrame.test(call) || (root && path.startsWith(root))) continue;
+    if (runtimeFrame.test(call)) {
+      root ??= /^(.*\/)?(?:runtime|testing)\//.exec(path)?.[1];
+      continue;
+    }
+    if (root && path.startsWith(root)) continue;
     return {path: normalize(path), line: file[2]};
   }
 }
 
 // Call the returned function for every line of one log, in order. It returns a finding, or
 // {covered: package} for a line that only repeats findings already reported for that package.
-export function goReader(all, clean) {
+export function goReader(all, clean, stream) {
   const messages = new Map(), reported = new Set(), skipped = new Set();
-  let compiling, running, failed, crashed = -1, lookup = {end: -1};
+  let compiling, running, runningStream, failed, crashed = -1, lookup = {end: -1};
 
   // Go names the package only after its tests, on the line with the package result.
   function packageAfter(index) {
@@ -63,6 +66,19 @@ export function goReader(all, clean) {
       if (/(?:FAIL|ok)\s/.test(all[end])) name = packageResult.exec(clean(all[end]))?.[1];
     lookup = {name, end: end - 1};
     return name;
+  }
+
+  // A verbose test prints its message before the result. Only fold it into a complete
+  // result for this test: the log may stop here or switch to a parallel test.
+  function hasResult(name, index) {
+    for (let i = index + 1; i < Math.min(all.length, index + 200); i++) {
+      if (stream(all[i]) !== runningStream) return false;
+      const line = clean(all[i]).replace(annotation, '');
+      const end = testEnded.exec(line);
+      if (end) return end[2] === name && /^ \(\d+\.\d+s\)$/.test(line.slice(end[0].length));
+      if (/^(?:===|---|FAIL|PASS|ok)(?:\s|$)/.test(line) || crash.test(line)) break;
+    }
+    return false;
   }
 
   function failedTest(name, index) {
@@ -121,25 +137,35 @@ export function goReader(all, clean) {
     const line = cleanLine.replace(annotation, '');
     const header = packageHeader.exec(line);
     if (header) {
-      compiling = header[1];
+      compiling = header;
       return;
     }
     const error = compiling && compilerError.exec(line);
     if (error) {
       const path = normalize(error[1]), place = [path, error[2], error[3]].filter(Boolean).join(':');
-      reported.add(compiling);
-      return {...finding('go-compilation', path, error[4], [`${place}: ${error[4]}`, compiling]), pkg: compiling};
+      // Go compiles external tests as "pkg_test [pkg.test]" but reports FAIL for pkg.
+      const [, name, binary] = compiling;
+      const base = name.replace(/_test$/, '');
+      const pkg = binary === base + '.test' ? base : name;
+      reported.add(pkg);
+      return {...finding('go-compilation', path, error[4], [`${place}: ${error[4]}`, name]), pkg};
     }
     if (!line || /^(?:FAIL|ok|---|===|\?)\s/.test(line)) compiling = undefined;
     // Two packages may have a test of the same name.
     if (packageResult.test(line)) messages.clear();
 
     const started = testStarted.exec(line);
-    if (started) running = started[1];
+    if (started) {
+      running = started[1];
+      runningStream = stream(all[index]);
+    }
     else if (testEnded.test(line)) running = undefined;
     else if (running && !messages.has(running)) {
       const message = messageAt(all, index, clean);
-      if (message) messages.set(running, message);
+      if (message) {
+        messages.set(running, message);
+        if (stream(all[index]) === runningStream && hasResult(running, index)) return {covered: undefined};
+      }
     }
     if (skipped.has(index) || (/^Error:\s/.test(line) && /^\s*Error Trace:/.test(clean(all[index - 1] ?? ''))))
       return {covered: undefined};

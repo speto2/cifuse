@@ -40,6 +40,31 @@ test('GitHub log columns, colours and Windows paths give the same pytest groups'
   assert.deepEqual(groups(scan(fixture.replaceAll('tests/test_cart.py:', 'tests\\test_cart.py:'))), expected);
 });
 
+test('spaces in pytest directories keep the same failures and named outcomes', () => {
+  const summary = fixture.slice(fixture.indexOf('=========================== short test summary'));
+  for (const log of [fixture, summary]) {
+    const original = scan(log);
+    const expected = groups(original).map(([code, count, paths]) =>
+      [code, count, paths.map(path => path.replace('tests/', 'tests/cart suite/'))]);
+    for (const dir of ['tests/cart suite/', 'tests\\cart suite\\']) {
+      const report = scan(log.replaceAll('tests/', dir));
+      assert.deepEqual(groups(report), expected);
+      assert.deepEqual(report.testObservations.map(item => item.source),
+        original.testObservations.map(() => 'tests/cart suite/test_cart.py'));
+    }
+  }
+});
+
+test('pytest summary prose and paths without a node ID do not become spaced test names', () => {
+  const report = scan(['= short test summary info =',
+    'FAILED while running tests/cart suite/test_cart.py::test_cart - KeyError: missing',
+    'FAILED tests/cart suite/test_cart.py - KeyError: missing',
+    'FAILED tests/cart.py - see tests/cart suite/test_cart.py::test_cart'
+  ].join('\n'));
+  assert.equal(report.testObservations, undefined);
+  assert.ok(!report.errorGroups.some(group => group.code === 'KeyError'));
+});
+
 test('without tracebacks the summary names the exceptions', () => {
   const summary = fixture.slice(fixture.indexOf('=========================== short test summary'));
   assert.deepEqual(groups(scan(summary)), [
@@ -157,4 +182,22 @@ test('quiet runs count the same failing test separately', () => {
     'tests/test_a.py:4: AssertionError', '1 failed in 0.01s', '= short test summary info =',
     'FAILED tests/test_a.py::test_a - AssertionError: second run', '1 failed in 0.02s'].join('\n');
   assert.deepEqual(groups(scan(log)), [['AssertionError', 2, ['tests/test_a.py']]]);
+});
+
+test('pytest in one GitHub step does not hide a traceback in another', () => {
+  const step = (name, text) => text.split('\n')
+    .map(line => `build\t${name}\t2026-12-27T10:00:00.0000000Z ${line}`).join('\n');
+  const tests = step('test', fixture);
+  const script = step('publish', [
+    'Traceback (most recent call last):',
+    '  File "tools/report.py", line 12, in publish',
+    '    raise ValueError("empty report")',
+    'ValueError: empty report'
+  ].join('\n'));
+  for (const log of [tests + '\n' + script, script + '\n' + tests]) {
+    assert.deepEqual(evidence(log).sort(), [...evidence(tests), 'tools/report.py:12 ValueError: empty report'].sort());
+  }
+  const incomplete = step('build', '  File "other.py", line 9, in build');
+  assert.deepEqual(evidence(incomplete + '\n' + step('publish', 'ValueError: empty report')),
+    evidence(step('publish', 'ValueError: empty report')));
 });

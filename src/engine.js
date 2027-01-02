@@ -4,7 +4,7 @@ import {sourceLocations} from './locations.js';
 import {lintReader} from './lint.js';
 import {shellReader} from './shell.js';
 import {dockerReader} from './docker.js';
-import {pytestReader} from './pytest.js';
+import {pytestFile, pytestReader} from './pytest.js';
 import {pythonReader} from './python.js';
 import {goReader} from './go.js';
 import {kotlinReader} from './kotlin.js';
@@ -101,7 +101,7 @@ function classify(line) {
 }
 
 // Only explicit pytest node IDs and outcomes are observations, not diagnoses.
-const pytestName = String.raw`[\w@./\\-]+\.py::(?:[A-Za-z_]\w*::)*[A-Za-z_]\w*(?:\[[^\]\r\n]*\])?`;
+const pytestName = String.raw`${pytestFile}::(?:[A-Za-z_]\w*::)*[A-Za-z_]\w*(?:\[[^\]\r\n]*\])?`;
 const nodeId = new RegExp(`^${pytestName}$`);
 const verboseOutcome = new RegExp(`^(${pytestName})\\s+(PASSED|FAILED)(?:\\s+\\[\\s*\\d{1,3}%\\])?$`);
 const summaryOutcome = new RegExp(`^(PASSED|FAILED)\\s+(${pytestName})(?:\\s+-\\s+.*)?$`);
@@ -174,6 +174,9 @@ function compareSignatures(previous, lookup) {
   }
   return {existing, resolved, matches};
 }
+
+// Without a tool prefix, require mypy's file position and two spaces before the error code.
+const mypyError = /^(?:##\[error\]\s*)?(?:[A-Za-z]:)?[\w.\/\\-]+\.pyi?:\d+(?::\d+)?: error: \S.*  \[([a-z][a-z0-9-]*)\]$/;
 
 // Rust prints "error: message" with the source span on the next line. Clippy
 // names the lint in the help link of that block, which ends at a blank line.
@@ -291,10 +294,10 @@ export function analyze(sources, {lang='en', baseline, trackSeverity=false}={}) 
     if(logFile.length>4096||source.text.includes('\0')||/^PK(?:\x03\x04|\x05\x06|\x07\x08)/.test(source.text))throw Error('Expected a UTF-8 text log');
     const all=source.text.split(/\r?\n/,100001-lines); lines+=all.length;
     if(lines>100000||all.some(line=>line.length>16384))throw Error('Log exceeds line limits');
-    const readLint=lintReader(all,clean), readShell=shellReader(all,{clean,text:indented,stream:raw=>ghColumns.exec(raw)?.[0]??''}), tests=pytestReader(all,{clean,classify,signatureFor,rules}), python=pythonReader(all,{clean,classify,signatureFor,rules});
+    const blocks={clean,classify,signatureFor,rules,stream:raw=>ghColumns.exec(raw)?.[0]??''};
+    const readLint=lintReader(all,clean), readShell=shellReader(all,{clean,text:indented,stream:raw=>ghColumns.exec(raw)?.[0]??''}), tests=pytestReader(all,{clean,classify,signatureFor,rules}), python=pythonReader(all,blocks);
     const e2e=e2eReader(all,{clean,signatureFor,rules,stream:raw=>ghColumns.exec(raw)?.[0] ?? ''});
-    const readGo=goReader(all,clean), goPackages=new Map();
-const blocks={clean,classify,signatureFor,rules,stream:raw=>ghColumns.exec(raw)?.[0]??''};
+    const readGo=goReader(all,clean,blocks.stream), goPackages=new Map();
 const php=phpReader(all,blocks), dotnet=dotnetReader(all,blocks), jsTests=jsTestReader(all,blocks), terraform=terraformReader(all,blocks), bundler=bundlerReader(all,blocks), ruby=rubyReader(all,blocks), elixir=elixirReader(all,blocks), zigNim=zigNimReader(all,blocks), dart=dartReader(all,blocks), workflow=workflowReader(all,blocks), ansible=ansibleReader(all,blocks), nix=nixReader(all,blocks), sql=sqlReader(all,blocks), bazel=bazelReader(all,blocks);
 let readDocker=dockerReader(), readKotlin=kotlinReader(), readCpp=cppReader(), readSwift=swiftReader(), dockerStream='', yarnLockfileKey;
     for (let i=0;i<all.length;i++) {
@@ -393,15 +396,16 @@ if(swift?.path){swift.path=redact(swift.path);swift.evidence=redact(swift.eviden
       // A cargo summary repeats the failed tests already reported above; only keep it when nothing else did.
       if(rule.id==='test-failure'&&/^test result: FAILED(?=[.\s]|$)/.test(line)&&[...groups.values()].some(item=>item.rule==='test-failure'))continue;
       const rust=rule.id==='generic-error'?rustDiagnostic(line,all,i):undefined;
-      if(rust){
+      const mypy=rule.id==='generic-error'?mypyError.exec(line):undefined;
+      if(rust||mypy){
         rule=compilerRule;
-        code??=rust.code;
+        code??=rust?.code??mypy?.[1];
       }
       const key=test?test.signature:kotlin||cpp||swift?signatureFor(rule.id,(kotlin??cpp??swift).detail):docker?signatureFor(rule.id+':'+docker.stage+(code?':'+code:''),docker.detail):helm?signatureFor(`${rule.id}:${helm.path??''}`,helm.detail):lint?signatureFor(`${rule.id}:${lint.path??''}`,lint.detail):signature(rule.id,line);
       if(code==='YN0028')yarnLockfileKey=key;
       // These lines used to be generic errors; keep older baselines comparable.
       if(lint?.pkg&&!goPackages.has(lint.pkg))goPackages.set(lint.pkg,key);
-      if(rust)aliases.set(signature('generic-error',line),key);
+      if(rust||mypy)aliases.set(signature('generic-error',line),key);
       if(docker&&formerRule)rememberAlias(signature(formerRule.id,line),key);
       // Only colours and cursor moves used to be removed.
       const withCodes=unwrapped.replace(csi,'');

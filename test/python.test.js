@@ -49,3 +49,37 @@ test('plain prose and source lines that mention an exception are not findings', 
     'The docs mention SyntaxError: check the reported line.'
   ].join('\n')).findings.length, 0);
 });
+
+test('a plain Exception ends its traceback even without a message', () => {
+  const report = scan([
+    'Traceback (most recent call last):',
+    '  File "shop/cart.py", line 12, in apply',
+    '    raise Exception("empty cart")',
+    'Exception: empty cart',
+    'Traceback (most recent call last):',
+    '  File "shop/order.py", line 8, in save',
+    '    raise Exception',
+    'Exception'
+  ].join('\n'));
+  assert.deepEqual(groups(report), [
+    ['Exception', 'test-error', 2, ['shop/cart.py', 'shop/order.py']]
+  ]);
+  assert.deepEqual(report.findings.map(f => f.evidence), [
+    'shop/cart.py:12 Exception: empty cart',
+    'shop/order.py:8 Exception'
+  ]);
+  assert.equal(scan('The guide mentions Exception: empty cart').findings.length, 0);
+});
+
+test('interleaved GitHub jobs keep their own Python traceback frames', () => {
+  const row = (job, line) => job + '\tRun\t2026-12-27T10:00:00.0000000Z ' + line;
+  const log = [
+    row('publish', 'Traceback (most recent call last):'),
+    row('publish', '  File "tools/report.py", line 12, in publish'),
+    row('lint', '  File "lint/check.py", line 7, in check'),
+    row('publish', 'ValueError: empty report'),
+    row('lint', 'TypeError: expected text')
+  ];
+  assert.deepEqual(scan(log.join('\n')).findings.map(item => item.evidence),
+    ['tools/report.py:12 ValueError: empty report', 'lint/check.py:7 TypeError: expected text']);
+});
