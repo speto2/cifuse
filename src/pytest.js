@@ -53,7 +53,7 @@ function readBlock(title) {
 
 // A traceback of chained exceptions ends with the one that failed the test. The answer is false
 // for a line that is not part of it: a log can stop or go on without a heading.
-function addLine(block, line, index) {
+function addLine(block, line, index, seq = index) {
   const error = errorLine.exec(line), place = position.exec(line), chain = chained.test(line);
   if (block.errors.length && !error && !place && !chain && !inTraceback.test(line)) return false;
   block.lines.push(index);
@@ -63,8 +63,8 @@ function addLine(block, line, index) {
     block.positions = [];
   } else if (error) {
     const previous = block.errors.at(-1);
-    if (previous && previous.index !== index - 1) block.errors = [];
-    block.errors.push({index, text: error[1] ?? ''});
+    if (previous && previous.seq !== seq - 1) block.errors = [];
+    block.errors.push({index, seq, text: error[1] ?? ''});
   } else if (place) {
     const path = normalize(place[1]);
     block.files.add(path);
@@ -89,7 +89,7 @@ function matchRow({kind, parameters, name, text = '', file}, open) {
   return first ?? {title: name, text: ''};
 }
 
-export function pytestReader(all, {clean, classify, signatureFor, rules}) {
+export function pytestReader(all, {clean, classify, signatureFor, rules, stream = () => ''}) {
   const results = new Map();
   if (!all.some(line => / FAILURES | ERRORS |short test summary info/.test(line))) return results;
   const assertionRule = rules.find(rule => rule.id === 'test-failure');
@@ -120,9 +120,18 @@ export function pytestReader(all, {clean, classify, signatureFor, rules}) {
       signature: signatureFor(`${rule.id}:${path ?? ''}`, detail)}};
   }
 
-  let run;
-  const reset = () => { run = {blocks: [], summary: [], progress: [], totals: []}; };
-  function finish() {
+  const emptyRun = () => ({blocks: [], summary: [], progress: [], totals: []});
+  const streams = new Map();
+  const stateFor = prefix => {
+    let state = streams.get(prefix);
+    if (!state) {
+      state = {run: emptyRun(), part: undefined, block: undefined, seq: 0};
+      streams.set(prefix, state);
+    }
+    return state;
+  };
+  function finish(state) {
+    const {run} = state;
     const open = new Map(), findings = new Map(), nodes = new Map();
     const push = (map, key, value) => map.has(key) ? map.get(key).push(value) : map.set(key, [value]);
     for (const block of run.blocks) {
@@ -157,42 +166,42 @@ export function pytestReader(all, {clean, classify, signatureFor, rules}) {
     }
     // "2 failed" is no third failure.
     if (nodes.size || run.blocks.some(block => block.finding)) for (const index of run.totals) results.set(index, {total: true});
-    reset();
+    state.run = emptyRun();
   }
 
-  reset();
-  let part, block;
   for (let index = 0; index < all.length; index++) {
+    const state = stateFor(stream(all[index]));
+    const seq = state.seq++;
     const line = clean(all[index]);
     if (runStart.test(line)) {
-      finish();
-      part = block = undefined;
+      finish(state);
+      state.part = state.block = undefined;
       continue;
     }
     const next = section.exec(line)?.[1];
     if (next || runEnd.test(line)) {
       if (!next) {
-        run.totals.push(index);
-        finish();
+        state.run.totals.push(index);
+        finish(state);
       }
-      part = next;
-      block = undefined;
+      state.part = next;
+      state.block = undefined;
       continue;
     }
-    if (!part) {
+    if (!state.part) {
       const row = progressRow.exec(line);
-      if (row) run.progress.push({index, node: row[1] ?? row[2]});
-    } else if (part === 'short test summary info') {
+      if (row) state.run.progress.push({index, node: row[1] ?? row[2]});
+    } else if (state.part === 'short test summary info') {
       const row = summaryRow.exec(line);
-      if (row) run.summary.push({index, kind: row[1], parameters: row[2], file: normalize(row[3]), name: row[4], text: row[5], line});
+      if (row) state.run.summary.push({index, kind: row[1], parameters: row[2], file: normalize(row[3]), name: row[4], text: row[5], line});
     } else {
       const title = heading.exec(line)?.[1];
       if (title) {
-        block = readBlock(title);
-        run.blocks.push(block);
-      } else if (block && (captured.test(line) || anySection.test(line) || !addLine(block, line, index))) block = undefined;
+        state.block = readBlock(title);
+        state.run.blocks.push(state.block);
+      } else if (state.block && (captured.test(line) || anySection.test(line) || !addLine(state.block, line, index, seq))) state.block = undefined;
     }
   }
-  finish();
+  for (const state of streams.values()) finish(state);
   return results;
 }

@@ -201,3 +201,46 @@ test('pytest in one GitHub step does not hide a traceback in another', () => {
   assert.deepEqual(evidence(incomplete + '\n' + step('publish', 'ValueError: empty report')),
     evidence(step('publish', 'ValueError: empty report')));
 });
+
+test('keeps other jobs errors interleaved inside a pytest failure block', () => {
+  const row = (job, stepName, line) => `${job}\t${stepName}\t2027-01-02T00:00:01.0000000Z ${line}`;
+  const interleaved = [
+    row('pyA', 'test', '=== FAILURES ==='),
+    row('pyA', 'test', '___ test_alpha ___'),
+    row('pyA', 'test', '    assert 1 == 2'),
+    row('pyB', 'build', 'ENOSPC: no space left on device'),
+    row('pyA', 'test', 'E   AssertionError: assert 1 == 2'),
+    row('pyB', 'build', 'E   ERROR: database "app" does not exist'),
+    row('pyA', 'test', 'E   +  where 1 = compute()'),
+    row('pyA', 'test', 'tests/test_a.py:10: AssertionError'),
+    row('pyA', 'test', '=== short test summary info ==='),
+    row('pyA', 'test', 'FAILED tests/test_a.py::test_alpha - AssertionError: assert 1 == 2'),
+    row('pyA', 'test', '=== 1 failed in 0.2s ===')
+  ].join('\n');
+  const report = scan(interleaved);
+  assert.deepEqual(
+    report.findings.map(f => [f.rule, f.evidence]),
+    [
+      ['disk-full', 'ENOSPC: no space left on device'],
+      ['test-failure', 'tests/test_a.py:10 test_alpha: AssertionError: assert 1 == 2'],
+      ['generic-error', 'E   ERROR: database "app" does not exist']
+    ]
+  );
+
+  // Control: lines from the same job inside the same failure block stay grouped.
+  const sameJob = [
+    row('pyA', 'test', '=== FAILURES ==='),
+    row('pyA', 'test', '___ test_alpha ___'),
+    row('pyA', 'test', '    assert 1 == 2'),
+    row('pyA', 'test', 'ENOSPC: no space left on device'),
+    row('pyA', 'test', 'E   AssertionError: assert 1 == 2'),
+    row('pyA', 'test', 'tests/test_a.py:10: AssertionError'),
+    row('pyA', 'test', '=== short test summary info ==='),
+    row('pyA', 'test', 'FAILED tests/test_a.py::test_alpha - AssertionError: assert 1 == 2'),
+    row('pyA', 'test', '=== 1 failed in 0.2s ===')
+  ].join('\n');
+  assert.deepEqual(
+    scan(sameJob).findings.map(f => [f.rule, f.evidence]),
+    [['test-failure', 'tests/test_a.py:10 test_alpha: AssertionError: assert 1 == 2']]
+  );
+});

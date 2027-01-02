@@ -295,7 +295,7 @@ export function analyze(sources, {lang='en', baseline, trackSeverity=false}={}) 
     const all=source.text.split(/\r?\n/,100001-lines); lines+=all.length;
     if(lines>100000||all.some(line=>line.length>16384))throw Error('Log exceeds line limits');
     const blocks={clean,classify,signatureFor,rules,stream:raw=>ghColumns.exec(raw)?.[0]??''};
-    const readLint=lintReader(all,clean), readShell=shellReader(all,{clean,text:indented,stream:raw=>ghColumns.exec(raw)?.[0]??''}), tests=pytestReader(all,{clean,classify,signatureFor,rules}), python=pythonReader(all,blocks);
+    const readLint=lintReader(all,clean), readShell=shellReader(all,{clean,text:indented,stream:raw=>ghColumns.exec(raw)?.[0]??''}), tests=pytestReader(all,blocks), python=pythonReader(all,blocks);
     const e2e=e2eReader(all,{clean,signatureFor,rules,stream:raw=>ghColumns.exec(raw)?.[0] ?? ''});
     const readGo=goReader(all,clean,blocks.stream), goPackages=new Map();
 const php=phpReader(all,blocks), dotnet=dotnetReader(all,blocks), jsTests=jsTestReader(all,blocks), terraform=terraformReader(all,blocks), bundler=bundlerReader(all,blocks), ruby=rubyReader(all,blocks), elixir=elixirReader(all,blocks), zigNim=zigNimReader(all,blocks), dart=dartReader(all,blocks), workflow=workflowReader(all,blocks), ansible=ansibleReader(all,blocks), nix=nixReader(all,blocks), sql=sqlReader(all,blocks), bazel=bazelReader(all,blocks);
